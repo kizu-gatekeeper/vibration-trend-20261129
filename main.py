@@ -314,6 +314,55 @@ def classify(t, v, debug=False):
             else:
                 run = 0
                 run_start = None
+    # --- drift check: a steady climb from the very start is drift, not a
+    # departure. A genuine change has a flat baseline before its onset, so
+    # compare the climb rate before the onset with the climb rate after
+    # it: if the pre-onset rate already runs at most of the post-onset
+    # rate and the pre-onset climb over the whole pre window exceeds the
+    # detection threshold, the series never had a baseline to depart from.
+    # Rates come from a least-squares fit over the raw log values
+    # before and after the onset: the operating-level mix only pushes
+    # readings up, and with the mix placed randomly in time it adds
+    # variance but no slope bias, so the plain fit is the most efficient
+    # rate estimate on a short pre window (bin medians and pairwise
+    # slopes both proved too noisy there). No jump guard is needed: a
+    # genuine step or rise has a flat baseline, so its pre-onset rate is
+    # ~0 and the ratio test below already leaves it alone. The check also
+    # requires the post-onset window to climb by more than the threshold:
+    # a step's post window is a flat plateau, so a ratio of two near-zero
+    # rates must not count as drift.
+    if not is_spike:
+        pre_pts = [(tg[k], yg[k]) for k in range(ng) if tg[k] < onset]
+        post_pts = [(tg[k], yg[k]) for k in range(ng) if tg[k] >= onset]
+        if len(pre_pts) >= 10 and len(post_pts) >= 7:
+            pre_span = pre_pts[-1][0] - pre_pts[0][0]
+            post_span = post_pts[-1][0] - post_pts[0][0]
+            if pre_span >= 15:
+
+                def _lsq_slope(pts):
+                    n = len(pts)
+                    mx = sum(p[0] for p in pts) / n
+                    my = sum(p[1] for p in pts) / n
+                    den = sum((p[0] - mx) ** 2 for p in pts)
+                    if den <= 0:
+                        return None
+                    return sum((p[0] - mx) * (p[1] - my) for p in pts) / den
+
+                pre_slope = _lsq_slope(pre_pts)
+                post_slope = _lsq_slope(post_pts)
+                if debug:
+                    print(f"  drift check: pre_slope={pre_slope} "
+                          f"post_slope={post_slope} pre_span={pre_span:.1f} "
+                          f"post_span={post_span:.1f} T={T:.3f}")
+                if pre_slope is not None and post_slope is not None \
+                        and pre_slope > 0 and post_slope > 0 \
+                        and pre_slope > 0.5 * post_slope \
+                        and pre_slope * pre_span > T \
+                        and post_slope * post_span > T:
+                    if debug:
+                        print(f"  drift: pre_slope={pre_slope:.4f} "
+                              f"post_slope={post_slope:.4f} -> no_change")
+                    return "no_change", None
     # --- confirmation counts (rules A/B/C)
     post = [k for k in range(ng) if tg[k] >= onset]
     pre = [k for k in range(ng) if tg[k] < onset]
